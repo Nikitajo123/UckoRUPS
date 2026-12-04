@@ -52,7 +52,9 @@ import si.uckoquiz.app.ui.components.UckoIcon
 import si.uckoquiz.app.ui.components.UckoIconType
 import si.uckoquiz.app.ui.components.UckoMascot
 import si.uckoquiz.app.ui.sample.SampleContent
+import si.uckoquiz.app.ui.settings.LocalAppSettings
 import si.uckoquiz.app.ui.theme.LockedGrey
+import si.uckoquiz.app.ui.theme.UckoHighSchool
 import si.uckoquiz.app.ui.theme.UckoGold
 import si.uckoquiz.app.ui.theme.UckoOrange
 import si.uckoquiz.app.ui.theme.UckoQuizTheme
@@ -80,12 +82,13 @@ fun HomeRoute(
     val subjects by produceState(initialValue = emptyList<Subject>(), repository) {
         value = runCatching { repository.getSubjects() }.getOrDefault(emptyList())
     }
-    val sections by produceState<List<PathSection>?>(initialValue = null, repository, subjectId) {
+    val unlockAll = LocalAppSettings.current.devUnlockAll
+    val sections by produceState<List<PathSection>?>(initialValue = null, repository, subjectId, unlockAll) {
         value = null
         value = runCatching {
             val chapters = repository.getChapters(subjectId)
             val lessons = chapters.associate { it.id to repository.getLessons(it.id) }
-            buildPath(chapters, lessons, repository.getProgress())
+            buildPath(chapters, lessons, repository.getProgress(), unlockAll)
         }.getOrDefault(emptyList())
     }
 
@@ -203,6 +206,10 @@ private fun LearningPathList(sections: List<PathSection>, color: Color, onOpenLe
         val current = rows.indexOfFirst { it is PathRow.Node && it.node.state == NodeState.CURRENT }
         if (current > 0) listState.scrollToItem(current - 1)
     }
+    // Učko in "ZAČNI" samo pri prvi lekciji na vrsti (v razvijalskem načinu je odklenjenih več hkrati).
+    val highlightedId = remember(rows) {
+        rows.firstNotNullOfOrNull { row -> (row as? PathRow.Node)?.node?.takeIf { it.state == NodeState.CURRENT }?.lessonId }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -215,11 +222,12 @@ private fun LearningPathList(sections: List<PathSection>, color: Color, onOpenLe
             }
         }) { row ->
             when (row) {
-                is PathRow.Header -> ChapterHeader(row.number, row.chapter.title, color)
+                is PathRow.Header -> ChapterHeader(row.number, row.chapter.title, color, row.chapter.highSchool)
                 is PathRow.Node -> PathNodeItem(
                     node = row.node,
                     offsetDp = ZIGZAG[row.position % ZIGZAG.size],
                     color = color,
+                    highlighted = row.node.lessonId == highlightedId,
                     onClick = { onOpenLesson(row.node.lessonId) },
                 )
             }
@@ -228,22 +236,39 @@ private fun LearningPathList(sections: List<PathSection>, color: Color, onOpenLe
 }
 
 @Composable
-private fun ChapterHeader(number: Int, title: String, color: Color) {
+private fun ChapterHeader(number: Int, title: String, color: Color, highSchool: Boolean = false) {
+    val background = if (highSchool) UckoHighSchool else color
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .clip(MaterialTheme.shapes.medium)
-            .background(color)
+            .background(background)
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
+        if (highSchool) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.22f))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    "SREDNJA ŠOLA",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
         Text("POGLAVJE $number", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
         Text(title, color = Color.White, style = MaterialTheme.typography.titleLarge)
     }
 }
 
 @Composable
-private fun PathNodeItem(node: PathNode, offsetDp: Int, color: Color, onClick: () -> Unit) {
+private fun PathNodeItem(node: PathNode, offsetDp: Int, color: Color, highlighted: Boolean = true, onClick: () -> Unit) {
     val fill = when (node.state) {
         NodeState.LOCKED -> LockedGrey
         NodeState.CURRENT -> color
@@ -263,7 +288,7 @@ private fun PathNodeItem(node: PathNode, offsetDp: Int, color: Color, onClick: (
         NodeState.CURRENT -> "na vrsti"
         NodeState.DONE -> "opravljeno, ${node.stars} od 3 zvezdic"
     }
-    val isCurrent = node.state == NodeState.CURRENT
+    val isCurrent = node.state == NodeState.CURRENT && highlighted
     // "ZAČNI" je na strani, ki je bližje sredini; Učko pa na nasprotni strani zaslona.
     val bubbleOnRight = offsetDp >= 0
 
